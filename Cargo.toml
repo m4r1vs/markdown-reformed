@@ -9,11 +9,12 @@ repository = "https://github.com/m4r1vs/markdown-reformed"
 [features]
 default = ["math"]
 # `layout_math` with embedded Euler Math font. Web views using MathML can disable it.
-math = ["dep:formulary"]
+math = ["dep:formulary", "dep:skrifa"]
 
 # Pinned so separate lock files (e.g. Android JNI builds) read and highlight identically.
 [dependencies]
 formulary = { version = "=0.3.0", default-features = false, optional = true }
+skrifa = { version = "=0.46.2", default-features = false, optional = true }
 pulldown-cmark = "=0.13.6"
 pulldown-latex = "=0.8.0"
 serde = { version = "1.0.229", features = ["derive"] }

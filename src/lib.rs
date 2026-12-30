@@ -33,7 +33,7 @@ pub use html::{
     render_markdown_cached, render_markdown_for_export,
 };
 #[cfg(feature = "math")]
-pub use math::{EULER_MATH_FONT, MathItem, MathLayout, layout_math};
+pub use math::{EULER_MATH_FONT, MathItem, MathLayout, PathOp, glyph_outline, layout_math};
 pub use notes::ParseOptions;
 pub use pieces::{CalloutKind, without_unfinished_slot};
 pub use plain::plain_text;
