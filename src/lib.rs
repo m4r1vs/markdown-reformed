@@ -30,6 +30,7 @@ pub mod typst_math;
 
 pub use colors::CODE_COLORS_JSON;
 pub use export_text::{collapse_plain_text, markdown_to_plain_text};
+pub use highlight::{highlight_lines_cached, try_cached_lines};
 pub use html::{
     CodeButtons, CodeHighlightCache, HtmlOptions, ImageMode, MathEngine, RenderedAnswer, Segment,
     render_answer, render_markdown, render_markdown_cached, render_markdown_for_export,

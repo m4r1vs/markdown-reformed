@@ -9,8 +9,8 @@
 use crate::disarm::{FenceState, find_closing_backticks, is_allowed_image_extension};
 use crate::tree::{Block, Inline};
 
-/// Controls optional note-syntax extensions during [`crate::parse_with`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// Controls optional note-syntax extensions and code highlighting during [`crate::parse_with`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ParseOptions {
     /// Keep non-URL local image targets in `Inline::Image { url: Some(path), .. }`.
     /// Consumers must still resolve paths only through an explicit allowlist.
@@ -21,6 +21,25 @@ pub struct ParseOptions {
     pub wikilinks: bool,
     /// Parse `#tag` / `#nested/tag` into [`Inline::Tag`].
     pub tags: bool,
+    /// Syntax-highlight fenced code blocks during parsing.
+    ///
+    /// Set to `false` to skip `syntect` during parsing (leaving
+    /// `Block::Code { lines, .. }` empty while preserving `lang` and `raw`) so
+    /// callers can inspect [`crate::highlight::try_cached_lines`] or highlight
+    /// asynchronously on a background thread.
+    pub highlight_code: bool,
+}
+
+impl Default for ParseOptions {
+    fn default() -> Self {
+        Self {
+            local_images: false,
+            highlights: false,
+            wikilinks: false,
+            tags: false,
+            highlight_code: true,
+        }
+    }
 }
 
 impl ParseOptions {
@@ -31,7 +50,14 @@ impl ParseOptions {
             highlights: true,
             wikilinks: true,
             tags: true,
+            highlight_code: true,
         }
+    }
+
+    /// Enable or disable synchronous syntax highlighting of code blocks during parsing.
+    pub const fn with_highlighting(mut self, enabled: bool) -> Self {
+        self.highlight_code = enabled;
+        self
     }
 }
 
@@ -554,5 +580,65 @@ Tagged #garden/spring and #todo_1, not #123 or `#code` or [link](#frag).";
             panic!("{doc:?}");
         };
         assert!(matches!(&content[..], [Inline::Math { tex }] if tex == "a = [[1]]"));
+    }
+
+    #[test]
+    fn notes_without_highlighting_defers_code_blocks_without_loading_syntect() {
+        assert!(ParseOptions::default().highlight_code);
+        assert!(ParseOptions::notes().highlight_code);
+        let opts = ParseOptions::notes().with_highlighting(false);
+        assert!(!opts.highlight_code);
+        assert!(opts.local_images && opts.highlights && opts.wikilinks && opts.tags);
+
+        let md = "See [[Note]] ==now==.\n\n```rust\nfn greet(name: &str) {\n    println!(\"hi {name}\");\n}\n```\n";
+
+        const CHILD: &str = "MR_TEST_DEFERRED_HIGHLIGHT";
+        if std::env::var_os(CHILD).is_some() {
+            assert!(!crate::highlight::is_syntax_set_initialized());
+            let doc = parse_with(md, opts);
+            assert!(
+                !crate::highlight::is_syntax_set_initialized(),
+                "parse_with(..., with_highlighting(false)) must not initialize SYNTAX_SET"
+            );
+            let Block::Code { lang, raw, lines } = &doc.blocks[1] else {
+                panic!("{doc:?}");
+            };
+            assert_eq!(lang, "rust");
+            assert_eq!(
+                raw,
+                "fn greet(name: &str) {\n    println!(\"hi {name}\");\n}"
+            );
+            assert!(lines.is_empty());
+            assert!(crate::highlight::try_cached_lines(raw, lang).is_none());
+            for plain_lang in ["", "text", "txt", "plain"] {
+                assert!(crate::highlight::try_cached_lines("a\nb", plain_lang).is_some());
+            }
+            assert!(
+                !crate::highlight::is_syntax_set_initialized(),
+                "try_cached_lines must not initialize SYNTAX_SET"
+            );
+            return;
+        }
+
+        let doc = parse_with(md, opts);
+        let Block::Code { lang, raw, lines } = &doc.blocks[1] else {
+            panic!("{doc:?}");
+        };
+        assert_eq!(lang, "rust");
+        assert_eq!(
+            raw,
+            "fn greet(name: &str) {\n    println!(\"hi {name}\");\n}"
+        );
+        assert!(lines.is_empty());
+
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "notes::tests::notes_without_highlighting_defers_code_blocks_without_loading_syntect",
+                "--exact",
+            ])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
     }
 }

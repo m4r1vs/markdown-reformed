@@ -189,6 +189,11 @@ fn build_pieces_with(
     highlight: Highlight,
     options: ParseOptions,
 ) -> Document {
+    let highlight: Highlight = if options.highlight_code {
+        highlight
+    } else {
+        |_, _| Vec::new()
+    };
     let mut builder = Builder {
         pieces: pieces.into_iter(),
         open: Vec::new(),

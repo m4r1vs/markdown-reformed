@@ -1239,7 +1239,7 @@ impl<'a> InlineBuilder<'a> {
         hooks: &RenderHooks,
         session: &mut RenderSession,
     ) -> gtk4::Widget {
-        self.finish_with(classes, justify, align, xalign, true, 1, hooks, session)
+        self.finish_with(classes, justify, align, xalign, true, 0, hooks, session)
     }
 }
 
@@ -1754,7 +1754,17 @@ impl<'a> BlockRenderer<'a> {
         lines: &[Vec<TokenRun>],
         session: &mut RenderSession,
     ) -> gtk4::Widget {
-        let line_count = lines.len().max(1);
+        let cached = if lines.is_empty() {
+            markdown_reformed::highlight::try_cached_lines(raw, lang)
+        } else {
+            None
+        };
+        let lines = cached.as_deref().unwrap_or(lines);
+        let line_count = if lines.is_empty() {
+            raw.trim_end_matches('\n').split('\n').count().max(1)
+        } else {
+            lines.len().max(1)
+        };
         let gutter_text: String = (1..=line_count)
             .map(|n| n.to_string())
             .collect::<Vec<_>>()

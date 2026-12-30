@@ -18,6 +18,11 @@ fn syntax_set() -> &'static SyntaxSet {
     SYNTAX_SET.get_or_init(two_face::syntax::extra_newlines)
 }
 
+#[cfg(test)]
+pub(crate) fn is_syntax_set_initialized() -> bool {
+    SYNTAX_SET.get().is_some()
+}
+
 /// Initialize the embedded syntax grammar tables ahead of time (e.g. on a
 /// background thread so the first highlighted code block never stalls a UI).
 pub fn warm_up() {
@@ -156,6 +161,26 @@ pub(crate) fn strip_final_newline(code: &str) -> &str {
         .unwrap_or(code)
 }
 
+fn is_plain_lang(lang: &str) -> bool {
+    matches!(
+        lang.trim().to_ascii_lowercase().as_str(),
+        "" | "text" | "txt" | "plain"
+    )
+}
+
+fn plain_lines(code: &str) -> Vec<Vec<TokenRun>> {
+    if code.is_empty() {
+        return vec![Vec::new()];
+    }
+    LinesWithEndings::from(code)
+        .map(|line| {
+            let mut runs = Vec::new();
+            push_run(&mut runs, Token::Fg, strip_line_ending(line));
+            runs
+        })
+        .collect()
+}
+
 /// The token runs of each line. Empty code is one empty line.
 pub fn highlight_lines(code: &str, lang: &str) -> Vec<Vec<TokenRun>> {
     let code = strip_final_newline(code);
@@ -164,17 +189,8 @@ pub fn highlight_lines(code: &str, lang: &str) -> Vec<Vec<TokenRun>> {
     }
     // Before the grammars are loaded, which takes tens of milliseconds and
     // megabytes that an answer without code never needs.
-    if matches!(
-        lang.trim().to_ascii_lowercase().as_str(),
-        "" | "text" | "txt" | "plain"
-    ) {
-        return LinesWithEndings::from(code)
-            .map(|line| {
-                let mut runs = Vec::new();
-                push_run(&mut runs, Token::Fg, strip_line_ending(line));
-                runs
-            })
-            .collect();
+    if is_plain_lang(lang) {
+        return plain_lines(code);
     }
 
     let ss = syntax_set();
@@ -262,27 +278,69 @@ const LINE_CACHE_BLOCKS: usize = 64;
 /// Of code. The runs take several times that.
 const LINE_CACHE_BYTES: usize = 256 * 1024;
 
+/// Look up cached highlighted token runs for `(code, lang)` without ever
+/// running `syntect` or loading grammar tables.
+///
+/// Empty code blocks and plain-text languages (`""`, `"text"`, `"txt"`,
+/// `"plain"`) return `Some(...)` immediately. On a cache hit, the entry is
+/// promoted to most recently used; on a miss, returns `None`.
+pub fn try_cached_lines(code: &str, lang: &str) -> Option<Vec<Vec<TokenRun>>> {
+    let key_code = strip_final_newline(code);
+    if key_code.is_empty() {
+        return Some(vec![Vec::new()]);
+    }
+    if is_plain_lang(lang) {
+        return Some(plain_lines(key_code));
+    }
+    let lang_key = lang.trim();
+    let mut cache = LINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+    let pos = cache
+        .iter()
+        .position(|((l, c), _)| l.eq_ignore_ascii_case(lang_key) && c == key_code)?;
+    let entry = cache.remove(pos);
+    let lines = entry.1.clone();
+    cache.push(entry);
+    Some(lines)
+}
+
 /// [`highlight_lines`], remembering the last blocks for the whole process. A
 /// streamed answer is parsed again every few words, and highlighting costs far
 /// more than parsing. The oldest *use* goes first: each parse uses the finished
 /// blocks again, so what falls out is the half-written states of the last one.
-pub(crate) fn highlight_lines_cached(code: &str, lang: &str) -> Lines {
+///
+/// Background worker threads can call this directly to populate the shared
+/// cache inspected by [`try_cached_lines`].
+pub fn highlight_lines_cached(code: &str, lang: &str) -> Vec<Vec<TokenRun>> {
+    let key_code = strip_final_newline(code);
+    let lang_key = lang.trim();
     // Whole operations only, so what a panicking thread leaves is still valid.
     let lock = || LINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     let hit = {
         let mut cache = lock();
         cache
             .iter()
-            .position(|((l, c), _)| l == lang && c == code)
+            .position(|((l, c), _)| l.eq_ignore_ascii_case(lang_key) && c == key_code)
             .map(|i| cache.remove(i))
     };
-    let (key, lines) =
-        hit.unwrap_or_else(|| ((lang.into(), code.into()), highlight_lines(code, lang)));
-    let mut cache = lock();
-    cache.push((key, lines.clone()));
-    let mut bytes: usize = cache.iter().map(|((_, code), _)| code.len()).sum();
-    while cache.len() > LINE_CACHE_BLOCKS || bytes > LINE_CACHE_BYTES {
-        bytes -= cache.remove(0).0.1.len();
+    let (key, lines) = hit.unwrap_or_else(|| {
+        (
+            (lang_key.to_ascii_lowercase(), key_code.into()),
+            highlight_lines(code, lang),
+        )
+    });
+    if key.1.len() <= LINE_CACHE_BYTES {
+        let mut cache = lock();
+        if let Some(pos) = cache
+            .iter()
+            .position(|((l, c), _)| l == &key.0 && c == &key.1)
+        {
+            cache.remove(pos);
+        }
+        cache.push((key, lines.clone()));
+        let mut bytes: usize = cache.iter().map(|((_, code), _)| code.len()).sum();
+        while cache.len() > LINE_CACHE_BLOCKS || bytes > LINE_CACHE_BYTES {
+            bytes -= cache.remove(0).0.1.len();
+        }
     }
     lines
 }
@@ -467,8 +525,13 @@ mod tests {
         assert_eq!(lines[0][0].token, Token::Decl);
     }
 
+    static CACHE_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn the_line_cache_keeps_no_more_than_its_bytes() {
+        let _guard = CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let cached = || {
             let cache = LINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
             cache.iter().map(|((_, c), _)| c.len()).sum::<usize>()
@@ -484,6 +547,69 @@ mod tests {
             too_long
         );
         assert!(cached() <= LINE_CACHE_BYTES);
+    }
+
+    #[test]
+    fn try_cached_lines_hits_after_highlight_and_handles_plain_languages() {
+        let _guard = CACHE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+
+        // Plain/empty languages and empty code succeed immediately.
+        for lang in ["", "text", "txt", "plain", " TEXT "] {
+            let lines = try_cached_lines("alpha\nbeta\n", lang).expect("plain lang hits");
+            assert_eq!(
+                lines,
+                vec![
+                    vec![TokenRun {
+                        token: Token::Fg,
+                        text: "alpha".into(),
+                    }],
+                    vec![TokenRun {
+                        token: Token::Fg,
+                        text: "beta".into(),
+                    }],
+                ]
+            );
+        }
+        assert_eq!(try_cached_lines("", "rust"), Some(vec![Vec::new()]));
+        assert_eq!(try_cached_lines("\n", "rust"), Some(vec![Vec::new()]));
+
+        // Uncached Rust snippet misses, then hits after `highlight_lines_cached`.
+        let snippet_a = "fn try_cached_unique_alpha(x: usize) -> usize { x + 1 }";
+        let snippet_b = "fn try_cached_unique_beta(y: usize) -> usize { y + 2 }";
+        assert!(try_cached_lines(snippet_a, "rust").is_none());
+
+        let expected_a = highlight_lines_cached(snippet_a, "rust");
+        assert!(
+            expected_a
+                .iter()
+                .flatten()
+                .any(|run| run.token == Token::Kw && run.text == "fn")
+        );
+        assert_eq!(
+            try_cached_lines(snippet_a, "rust"),
+            Some(expected_a.clone())
+        );
+        // Trailing newline and lang casing share the same cache entry.
+        assert_eq!(
+            try_cached_lines(&format!("{snippet_a}\n"), "Rust"),
+            Some(expected_a.clone())
+        );
+
+        // Touching an older entry via `try_cached_lines` promotes its LRU order.
+        let _ = highlight_lines_cached(snippet_b, "rust");
+        let positions = || {
+            let cache = LINE_CACHE.lock().unwrap_or_else(PoisonError::into_inner);
+            let a = cache.iter().position(|((_, c), _)| c == snippet_a).unwrap();
+            let b = cache.iter().position(|((_, c), _)| c == snippet_b).unwrap();
+            (a, b)
+        };
+        let (before_a, before_b) = positions();
+        assert!(before_a < before_b);
+        assert_eq!(try_cached_lines(snippet_a, "rust"), Some(expected_a));
+        let (after_a, after_b) = positions();
+        assert!(after_a > after_b);
     }
 
     #[test]
