@@ -9,7 +9,7 @@
 /// Return the base GTK4 CSS stylesheet for `.md` containers.
 pub fn base_css() -> &'static str {
     r#"
-.md, .md label {
+.md {
   font-family: "Reforma 1969", "Reforma 2018", "EB Garamond", Georgia, serif;
   color: var(--md-on-surface);
 }
@@ -81,7 +81,8 @@ pub fn base_css() -> &'static str {
 .md-narrow .md-h5 { font-size: 14.5px; color: var(--md-on-surface-variant); }
 
 .md-hr {
-  margin: 28px auto;
+  margin-top: 28px;
+  margin-bottom: 28px;
   background: var(--md-outline);
   border-radius: 1px;
 }

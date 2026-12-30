@@ -103,11 +103,11 @@ pub fn render_typst_math(code: &str, display: bool) -> Result<String, String> {
     }
 
     let source = if display {
-        format!("#set page(height: auto, width: auto, margin: 0pt)\n\n$ {trimmed} $\n")
+        format!("#set page(height: auto, width: auto, margin: 0pt, fill: none)\n\n$ {trimmed} $\n")
     } else {
         format!(
             concat!(
-                "#set page(height: auto, width: auto, margin: 0pt)\n",
+                "#set page(height: auto, width: auto, margin: 0pt, fill: none)\n",
                 "#let s = state(\"t\", (:))\n",
                 "#let pin(t) = context {{\n",
                 "  let width = measure(line(length: here().position().y)).width\n",
