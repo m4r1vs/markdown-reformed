@@ -7,7 +7,10 @@ license = "MIT"
 repository = "https://github.com/m4r1vs/markdown-reformed"
 
 [workspace]
-members = ["crates/markdown-reformed-gtk4"]
+members = [
+    "crates/markdown-reformed-gtk4",
+    "crates/markdown-reformed-cli",
+]
 resolver = "2"
 
 [features]

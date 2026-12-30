@@ -1,0 +1,16 @@
+[package]
+name = "markdown-reformed-cli"
+version = "0.1.0"
+edition = "2024"
+description = "Build-time CLI for markdown-reformed (Flexoki highlighting, MathML and Typst SVG math)"
+license = "MIT"
+repository = "https://github.com/m4r1vs/markdown-reformed"
+
+[[bin]]
+name = "markdown-reformed"
+path = "src/main.rs"
+
+[dependencies]
+markdown-reformed = { path = "../..", default-features = false, features = ["typst-math"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
