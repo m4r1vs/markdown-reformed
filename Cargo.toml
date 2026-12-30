@@ -1,0 +1,22 @@
+[package]
+name = "markdown-reformed"
+version = "0.1.0"
+edition = "2024"
+description = "Editorial Markdown parser, syntax highlighter, color table, and math layout shared across native and web renderers"
+license = "MIT"
+repository = "https://github.com/m4r1vs/markdown-reformed"
+
+[features]
+default = ["math"]
+# `layout_math` with embedded Euler Math font. Web views using MathML can disable it.
+math = ["dep:formulary"]
+
+# Pinned so separate lock files (e.g. Android JNI builds) read and highlight identically.
+[dependencies]
+formulary = { version = "=0.3.0", default-features = false, optional = true }
+pulldown-cmark = "=0.13.6"
+pulldown-latex = "=0.8.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+syntect = { version = "=5.3.0", default-features = false, features = ["parsing", "html", "regex-fancy"] }
+two-face = { version = "=0.5.3", default-features = false, features = ["syntect-fancy"] }
