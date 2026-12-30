@@ -15,7 +15,7 @@ pub mod disarm;
 mod export_text;
 pub mod highlight;
 mod html;
-#[cfg(feature = "math")]
+#[cfg(feature = "math-layout")]
 mod math;
 mod mathml;
 mod notes;
@@ -25,15 +25,20 @@ mod slots;
 mod split;
 mod tokens;
 mod tree;
+#[cfg(feature = "typst-math")]
+pub mod typst_math;
 
 pub use colors::CODE_COLORS_JSON;
 pub use export_text::{collapse_plain_text, markdown_to_plain_text};
 pub use html::{
-    CodeHighlightCache, RenderedAnswer, Segment, render_answer, render_markdown,
-    render_markdown_cached, render_markdown_for_export,
+    CodeButtons, CodeHighlightCache, HtmlOptions, ImageMode, MathEngine, RenderedAnswer, Segment,
+    render_answer, render_markdown, render_markdown_cached, render_markdown_for_export,
+    render_markdown_with, render_markdown_with_cached,
 };
+#[cfg(feature = "math-layout")]
+pub use math::{EULER_MATH_FONT, MathItem, MathLayout, layout_math};
 #[cfg(feature = "math")]
-pub use math::{EULER_MATH_FONT, MathItem, MathLayout, PathOp, glyph_outline, layout_math};
+pub use math::{PathOp, glyph_outline};
 pub use notes::ParseOptions;
 pub use pieces::{CalloutKind, without_unfinished_slot};
 pub use plain::plain_text;

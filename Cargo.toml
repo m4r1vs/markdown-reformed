@@ -8,13 +8,21 @@ repository = "https://github.com/m4r1vs/markdown-reformed"
 
 [features]
 default = ["math"]
-# `layout_math` with embedded Euler Math font. Web views using MathML can disable it.
-math = ["dep:formulary", "dep:skrifa"]
+# Positioned Euler Math glyph layout via formulary (lean build for Android JNI).
+math-layout = ["dep:formulary"]
+# Full math layout + vector glyph outlines via skrifa (GTK4 GPU rendering).
+math = ["math-layout", "dep:skrifa"]
+# Pure-Rust Typst math compilation -> baseline-aligned SVG (for web/static sites).
+typst-math = ["dep:typst", "dep:typst-layout", "dep:typst-svg", "dep:typst-assets"]
 
 # Pinned so separate lock files (e.g. Android JNI builds) read and highlight identically.
 [dependencies]
 formulary = { version = "=0.3.0", default-features = false, optional = true }
 skrifa = { version = "=0.46.2", default-features = false, optional = true }
+typst = { version = "=0.15.1", optional = true }
+typst-layout = { version = "=0.15.1", optional = true }
+typst-svg = { version = "=0.15.1", optional = true }
+typst-assets = { version = "=0.15.1", features = ["fonts"], optional = true }
 pulldown-cmark = "=0.13.6"
 pulldown-latex = "=0.8.0"
 serde = { version = "1.0.229", features = ["derive"] }

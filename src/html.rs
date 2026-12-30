@@ -16,12 +16,14 @@ use pulldown_cmark::{CowStr, Event, LinkType, Tag, TagEnd};
 use crate::highlight::{escape_html, highlight_code, strip_final_newline};
 use crate::mathml::mathml;
 use crate::pieces::{
-    CalloutKind, ImageTarget, Piece, pieces, pieces_without_references, prepare,
-    prepare_without_references,
+    CalloutKind, ImageTarget, Piece, PieceOptions, pieces, pieces_with, pieces_without_references,
+    prepare, prepare_with, prepare_without_references,
 };
 use crate::plain::unfolded_text;
 use crate::split::{self, BlockKind, OpenHeading};
 use crate::tree::{Block, build_pieces};
+#[cfg(feature = "typst-math")]
+use crate::typst_math::render_typst_math;
 
 /// Cache of already-highlighted code blocks keyed by `(lang, raw_code)` so
 /// streaming re-renders don't re-run `syntect` on unchanged blocks.
@@ -29,6 +31,111 @@ pub type CodeHighlightCache = HashMap<(String, String), String>;
 
 const CONTENT_START: &str = "<div class=\"markdown-content\">";
 const CONTENT_END: &str = "</div>";
+
+/// How `$...$` and `$$...$$` math spans are rendered in HTML output.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MathEngine {
+    /// LaTeX -> native MathML via `pulldown-latex` (default).
+    #[default]
+    MathMl,
+    /// Typst math -> inline baseline-aligned SVG via `typst` + `typst-svg`.
+    #[cfg(feature = "typst-math")]
+    TypstSvg,
+}
+
+/// How local/relative image targets are written into `<img src="...">`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ImageMode {
+    /// Rewrite non-remote paths through `hc://local/file?path=...` (interactive desktop viewers).
+    #[default]
+    ViewerScheme,
+    /// Preserve local/relative URLs verbatim (static exports and websites).
+    Passthrough,
+}
+
+/// Which toolbar buttons are emitted on fenced code blocks.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CodeButtons {
+    /// `Copy` + `▶ Run` for runnable languages (interactive viewers).
+    #[default]
+    Viewer,
+    /// `Copy` button only.
+    CopyOnly,
+    /// No interactive toolbar buttons (static exports / websites).
+    None,
+}
+
+/// Configuration for [`render_markdown_with`] and [`render_markdown_with_cached`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HtmlOptions {
+    /// Pass raw HTML tags through untouched. Keep `false` for untrusted LLM/user input.
+    pub allow_raw_html: bool,
+    /// Convert ASCII `--`, `---`, `...`, and straight quotes into typographic punctuation.
+    pub smart_punctuation: bool,
+    /// Math engine for `$...$` and `$$...$$`.
+    pub math_engine: MathEngine,
+    /// How non-remote image URLs are emitted.
+    pub image_mode: ImageMode,
+    /// Code block toolbar buttons.
+    pub code_buttons: CodeButtons,
+    /// Include `<div class="code-gutter">` line numbers inside `.code-body`.
+    pub code_gutter: bool,
+    /// Include interactive widget slots and closed-by-default `<details>` blocks.
+    pub interactive: bool,
+    /// Wrap output in `<div class="markdown-content">…</div>`.
+    pub wrapper: bool,
+}
+
+impl Default for HtmlOptions {
+    fn default() -> Self {
+        Self::viewer()
+    }
+}
+
+impl HtmlOptions {
+    /// Interactive desktop viewer defaults (disarmed HTML, MathML, `hc://local`, Copy/Run, gutter).
+    pub const fn viewer() -> Self {
+        Self {
+            allow_raw_html: false,
+            smart_punctuation: false,
+            math_engine: MathEngine::MathMl,
+            image_mode: ImageMode::ViewerScheme,
+            code_buttons: CodeButtons::Viewer,
+            code_gutter: true,
+            interactive: true,
+            wrapper: true,
+        }
+    }
+
+    /// Standalone print/export HTML (disarmed HTML, MathML, passthrough images, unfolded details, no buttons).
+    pub const fn export() -> Self {
+        Self {
+            allow_raw_html: false,
+            smart_punctuation: false,
+            math_engine: MathEngine::MathMl,
+            image_mode: ImageMode::Passthrough,
+            code_buttons: CodeButtons::None,
+            code_gutter: false,
+            interactive: false,
+            wrapper: true,
+        }
+    }
+
+    /// Trusted static website preset (raw HTML allowed, smart punctuation, passthrough images,
+    /// line-number gutter, no viewer wrapper or run buttons).
+    pub const fn web() -> Self {
+        Self {
+            allow_raw_html: true,
+            smart_punctuation: true,
+            math_engine: MathEngine::MathMl,
+            image_mode: ImageMode::Passthrough,
+            code_buttons: CodeButtons::None,
+            code_gutter: true,
+            interactive: false,
+            wrapper: false,
+        }
+    }
+}
 
 /// Whether a fenced code block language supports click-to-run in the viewer.
 fn is_runnable_lang(lang: &str) -> bool {
@@ -45,8 +152,7 @@ pub fn render_markdown(markdown: &str) -> String {
 /// Like [`render_markdown`], omitting interactive viewer buttons (`Copy`,
 /// `▶ Run`) so exported standalone HTML stays static and print-clean.
 pub fn render_markdown_for_export(markdown: &str) -> String {
-    let safe_md = prepare(markdown);
-    write_html(pieces(&safe_md), &[], None, false).html
+    render_markdown_with_cached(markdown, &HtmlOptions::export(), None)
 }
 
 /// Like [`render_markdown`], optionally reusing highlighted code-block HTML
@@ -55,8 +161,32 @@ pub fn render_markdown_cached(
     markdown: &str,
     code_cache: Option<&mut CodeHighlightCache>,
 ) -> String {
-    let safe_md = prepare(markdown);
-    write_html(pieces(&safe_md), &[], code_cache, true).html
+    render_markdown_with_cached(markdown, &HtmlOptions::viewer(), code_cache)
+}
+
+/// Render Markdown into HTML using custom [`HtmlOptions`].
+pub fn render_markdown_with(markdown: &str, options: &HtmlOptions) -> String {
+    render_markdown_with_cached(markdown, options, None)
+}
+
+/// Like [`render_markdown_with`], reusing highlighted code blocks via `code_cache`.
+pub fn render_markdown_with_cached(
+    markdown: &str,
+    options: &HtmlOptions,
+    code_cache: Option<&mut CodeHighlightCache>,
+) -> String {
+    let piece_opts = PieceOptions {
+        allow_raw_html: options.allow_raw_html,
+        smart_punctuation: options.smart_punctuation,
+    };
+    let prepared = prepare_with(markdown, piece_opts);
+    write_html(
+        pieces_with(&prepared, piece_opts),
+        &[],
+        code_cache,
+        *options,
+    )
+    .html
 }
 
 /// An answer as one HTML text, and the same in segments.
@@ -135,7 +265,8 @@ pub fn render_answer(
         Vec::new()
     };
     let piece_cuts: Vec<usize> = block_cuts.iter().map(|&block| starts[block]).collect();
-    let Written { html, slots, cuts } = write_html(pieces, &piece_cuts, code_cache, true);
+    let Written { html, slots, cuts } =
+        write_html(pieces, &piece_cuts, code_cache, HtmlOptions::viewer());
 
     let mut segments = Vec::with_capacity(slots.len() * 2 + cuts.len() + 1);
     let mut slots = slots.into_iter();
@@ -243,9 +374,13 @@ fn write_html(
     pieces: Vec<Piece<'_>>,
     cuts: &[usize],
     mut code_cache: Option<&mut CodeHighlightCache>,
-    interactive: bool,
+    options: HtmlOptions,
 ) -> Written {
-    let mut out = String::from(CONTENT_START);
+    let mut out = if options.wrapper {
+        String::from(CONTENT_START)
+    } else {
+        String::new()
+    };
     let written = Cell::new(out.len());
     let mut slots = Vec::new();
     let mut cuts = cuts.iter().peekable();
@@ -262,11 +397,15 @@ fn write_html(
         Piece::Event(event) => event,
         Piece::CalloutStart(kind) => Event::Html(callout_open(kind).into()),
         Piece::CalloutEnd => Event::Html("</div></aside>\n".into()),
-        // Nobody can unfold paper, so an export has it all open.
+        // Nobody can unfold paper, so a non-interactive export has it all open unless authored closed.
         Piece::DetailsStart { open } => Event::Html(
             format!(
                 "<details class=\"md-details\"{}><summary>",
-                if open || !interactive { " open" } else { "" }
+                if open || (!options.interactive && !options.allow_raw_html) {
+                    " open"
+                } else {
+                    ""
+                }
             )
             .into(),
         ),
@@ -278,22 +417,24 @@ fn write_html(
                 lang,
                 raw,
                 code_cache.as_deref_mut(),
-                interactive,
+                options,
             );
             code_index += 1;
             Event::Html(block.into())
         }
-        Piece::Math { tex, display } => Event::Html(render_math(&tex, display).into()),
+        Piece::Math { tex, display } => {
+            Event::Html(render_math(&tex, display, options.math_engine).into())
+        }
         Piece::RefusedImage { alt } if alt.is_empty() => Event::Text("[image]".into()),
         Piece::RefusedImage { alt } => Event::Text(format!("[image: {alt}]").into()),
         Piece::ImageStart { target, title } => Event::Start(Tag::Image {
             link_type: LinkType::Inline,
-            dest_url: image_src(target, interactive).into(),
+            dest_url: image_src(target, options.image_mode).into(),
             title,
             id: CowStr::Borrowed(""),
         }),
         Piece::WidgetSlot { target, .. } => {
-            if interactive {
+            if options.interactive {
                 // Close `.markdown-content` around the slot so mounted widgets
                 // never inherit editorial prose typography, and mark subsequent
                 // chunks with `markdown-content-cont` so drop-cap stays on the
@@ -329,7 +470,9 @@ fn write_html(
     };
     pulldown_cmark::html::write_html_fmt(writer, events.flatten())
         .expect("writing to a String does not fail");
-    out.push_str(CONTENT_END);
+    if options.wrapper {
+        out.push_str(CONTENT_END);
+    }
     Written {
         html: out,
         slots,
@@ -352,9 +495,9 @@ fn callout_open(kind: CalloutKind) -> String {
 }
 
 /// The viewer loads local images through its own `hc://local/file` scheme. An
-/// export has no viewer behind it and keeps the path.
-fn image_src(target: ImageTarget, interactive: bool) -> String {
-    if target.remote || !interactive {
+/// export or static website keeps the path verbatim.
+fn image_src(target: ImageTarget, mode: ImageMode) -> String {
+    if target.remote || mode == ImageMode::Passthrough {
         return target.url;
     }
     format!(
@@ -363,13 +506,26 @@ fn image_src(target: ImageTarget, interactive: bool) -> String {
     )
 }
 
-fn render_math(tex: &str, display: bool) -> String {
-    let inner =
-        mathml(tex, display).unwrap_or_else(|| format!("<code>{}</code>", escape_html(tex.trim())));
-    if display {
-        format!("<div class=\"math-display\">{inner}</div>")
-    } else {
-        format!("<span class=\"math-inline\">{inner}</span>")
+fn render_math(tex: &str, display: bool, engine: MathEngine) -> String {
+    match engine {
+        MathEngine::MathMl => {
+            let inner = mathml(tex, display)
+                .unwrap_or_else(|| format!("<code>{}</code>", escape_html(tex.trim())));
+            if display {
+                format!("<div class=\"math-display\">{inner}</div>")
+            } else {
+                format!("<span class=\"math-inline\">{inner}</span>")
+            }
+        }
+        #[cfg(feature = "typst-math")]
+        MathEngine::TypstSvg => match render_typst_math(tex, display) {
+            Ok(svg) => svg,
+            Err(err) => format!(
+                "<span class=\"typst-error\" title=\"{}\"><code>{}</code></span>",
+                escape_html(&err),
+                escape_html(tex.trim())
+            ),
+        },
     }
 }
 
@@ -407,7 +563,7 @@ fn render_code_block(
     lang: String,
     raw_code: String,
     code_cache: Option<&mut CodeHighlightCache>,
-    interactive: bool,
+    options: HtmlOptions,
 ) -> String {
     let runnable = is_runnable_lang(&lang);
     let escaped_raw = escape_html(strip_final_newline(&raw_code));
@@ -424,21 +580,50 @@ fn render_code_block(
     } else {
         highlight_code(&raw_code, &lang)
     };
-    if !interactive {
+    if options.code_buttons == CodeButtons::None && !options.code_gutter {
         return format!(
             "<div class=\"code-block\" data-code-index=\"{index}\" data-lang=\"{escaped_lang}\">\n  <div class=\"code-toolbar\">\n    <span class=\"code-lang\">{escaped_lang}</span>\n  </div>\n  <pre class=\"shiki-flexoki\"><code>{highlighted}</code></pre>\n</div>\n"
         );
     }
     let line_count = highlighted.matches("<span class=\"line\">").count().max(1);
-    let gutter = render_line_gutter(line_count);
-    let run_btn = if runnable {
+    let gutter = if options.code_gutter {
+        render_line_gutter(line_count)
+    } else {
+        String::new()
+    };
+    let copy_btn = match options.code_buttons {
+        CodeButtons::Viewer | CodeButtons::CopyOnly => {
+            "\n    <button type=\"button\" class=\"code-btn\" data-action=\"copy-code\" title=\"Copy code\">Copy</button>"
+        }
+        CodeButtons::None => "",
+    };
+    let run_btn = if options.code_buttons == CodeButtons::Viewer && runnable {
         "\n    <button type=\"button\" class=\"code-btn code-btn-run\" data-action=\"run-code\" title=\"Run snippet\">▶ Run</button>"
     } else {
         ""
     };
+    let extra_attrs = if options.code_buttons == CodeButtons::Viewer {
+        format!(" data-runnable=\"{runnable}\" data-raw=\"{escaped_raw}\"")
+    } else if options.code_buttons == CodeButtons::CopyOnly {
+        format!(" data-raw=\"{escaped_raw}\"")
+    } else {
+        String::new()
+    };
+    let output_el = if options.code_buttons == CodeButtons::Viewer {
+        "\n  <div class=\"code-output\" hidden></div>"
+    } else {
+        ""
+    };
+    let body = if options.code_gutter {
+        format!(
+            "  <div class=\"code-body\">\n    {gutter}\n    <pre class=\"shiki-flexoki\"><code>{highlighted}</code></pre>\n  </div>"
+        )
+    } else {
+        format!("  <pre class=\"shiki-flexoki\"><code>{highlighted}</code></pre>")
+    };
 
     format!(
-        "<div class=\"code-block\" data-code-index=\"{index}\" data-lang=\"{escaped_lang}\" data-runnable=\"{runnable}\" data-raw=\"{escaped_raw}\">\n  <div class=\"code-toolbar\">\n    <span class=\"code-lang\">{escaped_lang}</span>\n    <button type=\"button\" class=\"code-btn\" data-action=\"copy-code\" title=\"Copy code\">Copy</button>{run_btn}\n  </div>\n  <div class=\"code-body\">\n    {gutter}\n    <pre class=\"shiki-flexoki\"><code>{highlighted}</code></pre>\n  </div>\n  <div class=\"code-output\" hidden></div>\n</div>\n"
+        "<div class=\"code-block\" data-code-index=\"{index}\" data-lang=\"{escaped_lang}\"{extra_attrs}>\n  <div class=\"code-toolbar\">\n    <span class=\"code-lang\">{escaped_lang}</span>{copy_btn}{run_btn}\n  </div>\n{body}{output_el}\n</div>\n"
     )
 }
 

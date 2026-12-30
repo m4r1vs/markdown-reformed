@@ -15,7 +15,9 @@ use std::sync::OnceLock;
 
 use formulary::{Item, LayoutOptions, MathFont};
 use serde::Serialize;
+#[cfg(feature = "math")]
 use skrifa::outline::{DrawSettings, OutlinePen};
+#[cfg(feature = "math")]
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::mathml::mathml;
@@ -45,6 +47,7 @@ pub enum MathItem {
 
 /// Vector outline operations for a glyph from [`EULER_MATH_FONT`], in pixels
 /// with y downwards from the glyph's baseline origin (matching [`MathItem::Glyph`]).
+#[cfg(feature = "math")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum PathOp {
     MoveTo(f32, f32),
@@ -54,8 +57,10 @@ pub enum PathOp {
     Close,
 }
 
+#[cfg(feature = "math")]
 struct Pen(Vec<PathOp>);
 
+#[cfg(feature = "math")]
 impl OutlinePen for Pen {
     fn move_to(&mut self, x: f32, y: f32) {
         self.0.push(PathOp::MoveTo(x, -y));
@@ -77,6 +82,7 @@ impl OutlinePen for Pen {
 /// Vector outline of glyph `id` from [`EULER_MATH_FONT`] at `px_size` pixels.
 /// Native renderers can feed these operations straight into a vector path builder
 /// without installing the font system-wide.
+#[cfg(feature = "math")]
 pub fn glyph_outline(id: u16, px_size: f32) -> Option<Vec<PathOp>> {
     static FONT_REF: OnceLock<FontRef<'static>> = OnceLock::new();
     let font = FONT_REF.get_or_init(|| {
@@ -396,6 +402,7 @@ mod tests {
         glyphs(&layout_math(tex, false).unwrap())[0].0
     }
 
+    #[cfg(feature = "math")]
     #[test]
     fn glyph_outline_produces_vector_curves_for_euler_math() {
         let layout = layout_math(r"\int_0^1 \frac{x^2}{2}\,dx", true).unwrap();

@@ -115,9 +115,26 @@ pub(crate) struct ImageTarget {
     pub remote: bool,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct PieceOptions {
+    pub allow_raw_html: bool,
+    pub smart_punctuation: bool,
+}
+
 /// `markdown` as [`pieces`] reads it.
 pub(crate) fn prepare(markdown: &str) -> String {
     disarm_html(&details::mark(markdown))
+}
+
+/// `markdown` prepared according to `opts`. When `allow_raw_html` is set, raw
+/// HTML passes through untouched (still marking `<details>` blocks).
+pub(crate) fn prepare_with(markdown: &str, opts: PieceOptions) -> String {
+    let marked = details::mark(markdown);
+    if opts.allow_raw_html {
+        marked.into_owned()
+    } else {
+        disarm_html(&marked)
+    }
 }
 
 /// `markdown` as [`pieces_without_references`] reads it, never to be shown.
@@ -127,7 +144,16 @@ pub(crate) fn prepare_without_references(markdown: &str) -> String {
 
 /// Read `safe_md`, which has been through [`prepare`].
 pub(crate) fn pieces(safe_md: &str) -> Vec<Piece<'_>> {
-    read(Parser::new_ext(safe_md, OPTIONS).collect())
+    pieces_with(safe_md, PieceOptions::default())
+}
+
+/// Read `md` prepared via [`prepare_with`].
+pub(crate) fn pieces_with(md: &str, opts: PieceOptions) -> Vec<Piece<'_>> {
+    let mut cmark = OPTIONS;
+    if opts.smart_punctuation {
+        cmark |= Options::ENABLE_SMART_PUNCTUATION;
+    }
+    read(Parser::new_ext(md, cmark).collect(), opts.allow_raw_html)
 }
 
 /// The bytes of `safe_md`, which has been through [`prepare`], that each of its
@@ -135,7 +161,7 @@ pub(crate) fn pieces(safe_md: &str) -> Vec<Piece<'_>> {
 pub(crate) fn slot_ranges(safe_md: &str) -> Vec<Range<usize>> {
     let (events, ranges): (Vec<_>, Vec<_>) =
         Parser::new_ext(safe_md, OPTIONS).into_offset_iter().unzip();
-    read(events)
+    read(events, false)
         .iter()
         .filter_map(|piece| match piece {
             Piece::WidgetSlot { event, .. } => {
@@ -178,10 +204,10 @@ pub(crate) fn pieces_without_references(md: &str) -> Vec<Piece<'_>> {
         Event::End(TagEnd::Link | TagEnd::Image) => is_reference.pop() != Some(true),
         _ => true,
     });
-    read(events.collect())
+    read(events.collect(), false)
 }
 
-fn read(events: Vec<Event<'_>>) -> Vec<Piece<'_>> {
+fn read(events: Vec<Event<'_>>, allow_raw_html: bool) -> Vec<Piece<'_>> {
     let mut out: Vec<Piece<'_>> = Vec::with_capacity(events.len());
     let mut quote_is_callout: Vec<bool> = Vec::new();
     let mut container_depth: usize = 0;
@@ -314,7 +340,13 @@ fn read(events: Vec<Event<'_>>) -> Vec<Piece<'_>> {
                 tex: tex.clone(),
                 display: true,
             }),
-            // Defense in depth: any raw HTML event from Markdown is shown as text.
+            Event::Html(raw) if allow_raw_html => {
+                out.push(Piece::Event(Event::Html(raw.clone())));
+            }
+            Event::InlineHtml(raw) if allow_raw_html => {
+                out.push(Piece::Event(Event::InlineHtml(raw.clone())));
+            }
+            // Defense in depth: any raw HTML event from untrusted Markdown is shown as text.
             Event::Html(raw) | Event::InlineHtml(raw) => {
                 out.push(Piece::Event(Event::Text(raw.clone())));
             }
