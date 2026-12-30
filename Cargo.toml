@@ -6,6 +6,10 @@ description = "Editorial Markdown parser, syntax highlighter, color table, and m
 license = "MIT"
 repository = "https://github.com/m4r1vs/markdown-reformed"
 
+[workspace]
+members = ["crates/markdown-reformed-gtk4"]
+resolver = "2"
+
 [features]
 default = ["math"]
 # Positioned Euler Math glyph layout via formulary (lean build for Android JNI).

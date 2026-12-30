@@ -13,6 +13,19 @@
   in {
     devShells = forAllSystems (pkgs: {
       default = pkgs.mkShell {
+        nativeBuildInputs = with pkgs; [
+          pkg-config
+        ];
+        buildInputs =
+          with pkgs;
+          lib.optionals stdenv.hostPlatform.isLinux [
+            gtk4
+            glib
+            pango
+            cairo
+            graphene
+            gdk-pixbuf
+          ];
         packages = with pkgs; [
           cargo
           clippy

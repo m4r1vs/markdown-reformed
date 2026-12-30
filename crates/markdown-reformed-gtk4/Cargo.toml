@@ -1,0 +1,12 @@
+[package]
+name = "markdown-reformed-gtk4"
+version = "0.1.0"
+edition = "2024"
+description = "Native GTK4 editorial Markdown widget built on markdown-reformed (Reforma typography, EN/DE hyphenation, Flexoki code blocks, GPU vector Euler Math)"
+license = "MIT"
+repository = "https://github.com/m4r1vs/markdown-reformed"
+
+[dependencies]
+gtk4 = { version = "0.11", features = ["v4_14"] }
+hypher = { version = "0.1.8", default-features = false, features = ["english", "german"] }
+markdown-reformed = { path = "../..", features = ["math"] }
