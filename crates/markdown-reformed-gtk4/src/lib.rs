@@ -545,6 +545,99 @@ impl RichLine {
     }
 }
 
+// ---- Height-for-width table container
+// A `ScrolledWindow` that may scroll sideways measures its child's height without a width, and a
+// `Grid` then answers for its narrowest columns: many times the height that it is drawn with.
+
+mod table_imp {
+    use super::*;
+
+    #[derive(Default)]
+    pub struct TableFrame {
+        pub(super) scroll: RefCell<Option<gtk4::ScrolledWindow>>,
+        pub(super) grid: RefCell<Option<gtk4::Grid>>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for TableFrame {
+        const NAME: &'static str = "MarkdownReformedTableFrame";
+        type Type = super::TableFrame;
+        type ParentType = gtk4::Widget;
+        fn class_init(class: &mut Self::Class) {
+            class.set_css_name("box");
+        }
+    }
+
+    impl ObjectImpl for TableFrame {
+        fn dispose(&self) {
+            while let Some(child) = self.obj().first_child() {
+                child.unparent();
+            }
+        }
+    }
+
+    impl WidgetImpl for TableFrame {
+        fn request_mode(&self) -> gtk4::SizeRequestMode {
+            gtk4::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(&self, orientation: gtk4::Orientation, for_size: i32) -> (i32, i32, i32, i32) {
+            let (Some(scroll), Some(grid)) =
+                (self.scroll.borrow().clone(), self.grid.borrow().clone())
+            else {
+                return (0, 0, -1, -1);
+            };
+            let (scroll_min, scroll_nat, _, _) = scroll.measure(orientation, -1);
+            if orientation == gtk4::Orientation::Horizontal {
+                return (scroll_min, scroll_nat, -1, -1);
+            }
+            // As the viewport allocates it: the given width, or its minimum and then it scrolls
+            let (grid_min, grid_nat, _, _) = grid.measure(gtk4::Orientation::Horizontal, -1);
+            let width = if for_size < 0 {
+                grid_nat
+            } else {
+                for_size.max(grid_min)
+            };
+            let height = grid.measure(orientation, width).1.max(scroll_min);
+            (height, height, -1, -1)
+        }
+
+        fn size_allocate(&self, width: i32, height: i32, baseline: i32) {
+            if let Some(scroll) = self.scroll.borrow().as_ref() {
+                scroll.allocate(width, height, baseline, None);
+            }
+        }
+    }
+}
+
+glib::wrapper! {
+    /// The frame of a table: as tall as the rows of its grid at the width that it gets, and
+    /// scrolling sideways where the grid needs more. Carries the class `md-table-scroll`. Rows can
+    /// still be attached to the grid later.
+    pub struct TableFrame(ObjectSubclass<table_imp::TableFrame>)
+        @extends gtk4::Widget, @implements gtk4::Accessible, gtk4::Buildable, gtk4::ConstraintTarget;
+}
+
+impl TableFrame {
+    pub fn new(grid: &gtk4::Grid) -> Self {
+        // Not `External`, which takes the wheel from the page while the pointer is on the table
+        let scroll = gtk4::ScrolledWindow::builder()
+            .child(grid)
+            .hscrollbar_policy(gtk4::PolicyType::Automatic)
+            .vscrollbar_policy(gtk4::PolicyType::Automatic)
+            .focusable(false)
+            .build();
+        let w: Self = glib::Object::new();
+        w.set_css_classes(&["md-table-scroll"]);
+        w.set_overflow(gtk4::Overflow::Hidden);
+        w.set_hexpand(true);
+        scroll.set_parent(&w);
+        *w.imp().scroll.borrow_mut() = Some(scroll);
+        *w.imp().grid.borrow_mut() = Some(grid.clone());
+        w
+    }
+}
+
 // ---- Color & Find helpers
 
 fn parse_hex(hex: &str) -> (u16, u16, u16) {
@@ -2200,19 +2293,7 @@ impl<'a> BlockRenderer<'a> {
                 grid.attach(&w, x as i32, (y + 1) as i32, 1, 1);
             }
         }
-        let scroll = gtk4::ScrolledWindow::builder()
-            .child(&grid)
-            .hscrollbar_policy(gtk4::PolicyType::Automatic)
-            .vscrollbar_policy(gtk4::PolicyType::Never)
-            .propagate_natural_height(true)
-            .focusable(false)
-            .build();
-        let frame = gtk4::Box::builder()
-            .css_classes(["md-table-scroll"])
-            .overflow(gtk4::Overflow::Hidden)
-            .build();
-        frame.append(&scroll);
-        frame.upcast()
+        TableFrame::new(&grid).upcast()
     }
 }
 
@@ -2281,5 +2362,41 @@ mod tests {
         assert!(css.contains(".md-drop-cap-letter"));
         assert!(css.contains(".md-code-block"));
         assert!(css.contains(".md-math-display"));
+    }
+
+    /// Needs a display, so it is not part of the normal run. Broadway is one without a window:
+    /// `gtk4-broadwayd :9 & GDK_BACKEND=broadway BROADWAY_DISPLAY=:9 cargo test -- --ignored`
+    #[test]
+    #[ignore = "needs gtk4-broadwayd"]
+    fn a_table_is_as_tall_as_its_rows_at_the_width_it_gets() {
+        assert_eq!(std::env::var("GDK_BACKEND").as_deref(), Ok("broadway"));
+        gtk4::init().expect("a broadway display");
+        fn find_grid(widget: &gtk4::Widget) -> Option<gtk4::Grid> {
+            if let Some(grid) = widget.downcast_ref::<gtk4::Grid>() {
+                return Some(grid.clone());
+            }
+            let mut child = widget.first_child();
+            while let Some(c) = child {
+                if let Some(grid) = find_grid(&c) {
+                    return Some(grid);
+                }
+                child = c.next_sibling();
+            }
+            None
+        }
+        let md = "| | TCP + TLS 1.3 | QUIC |\n|---|---|---|\n| Runs on | the kernel, over IP | user space, over UDP |\n| Handshake | 2 round trips | 1, or 0 when resumed |\n| A lost packet blocks | every stream | only its own stream |\n| Changing networks | a new connection | the same connection |\n";
+        let page = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+        render_markdown(
+            &page,
+            md,
+            &RenderOptions::default(),
+            &RenderHooks::default(),
+        );
+        let table = page.first_child().expect("the table");
+        let grid = find_grid(&table).expect("the grid of the table");
+        let height = |w: &gtk4::Widget| w.measure(gtk4::Orientation::Vertical, 700);
+        let (min, natural, _, _) = height(&table);
+        let rows = height(grid.upcast_ref()).1;
+        assert_eq!((min, natural), (rows, rows));
     }
 }
